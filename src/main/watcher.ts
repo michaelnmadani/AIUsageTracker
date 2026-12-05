@@ -113,13 +113,23 @@ export class ClaudeWatcher extends EventEmitter {
       const stat = fs.statSync(filePath);
       const previousSize = this.fileSizes.get(filePath) || 0;
 
+      if (stat.size < previousSize) {
+        // File was truncated or replaced — start over from the beginning
+        this.fileSizes.set(filePath, 0);
+        return this.handleJsonlChange(filePath);
+      }
+
       if (stat.size > previousSize) {
         const fd = fs.openSync(filePath, 'r');
         const buffer = Buffer.alloc(stat.size - previousSize);
         fs.readSync(fd, buffer, 0, buffer.length, previousSize);
         fs.closeSync(fd);
 
-        const newContent = buffer.toString('utf-8');
+        // Only consume complete lines; a half-written last line is picked up on the next change
+        const lastNewline = buffer.lastIndexOf(0x0a);
+        if (lastNewline === -1) return;
+        const newContent = buffer.subarray(0, lastNewline + 1).toString('utf-8');
+        this.fileSizes.set(filePath, previousSize + lastNewline + 1);
         const newEntries = this.parser.parseNewLines(filePath, newContent);
 
         if (newEntries.length > 0) {
@@ -132,8 +142,6 @@ export class ClaudeWatcher extends EventEmitter {
           });
         }
       }
-
-      this.fileSizes.set(filePath, stat.size);
     } catch {
       // File may have been deleted or moved
     }

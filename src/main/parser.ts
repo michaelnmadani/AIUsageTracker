@@ -107,6 +107,8 @@ export class UsageParser {
   private lastApiSync: string | null = null;
   private errors: string[] = [];
   private customPaths: string[] = [];
+  /** Keys of local entries already counted — shared by full and incremental parsing */
+  private seenKeys: Set<string> = new Set();
 
   constructor() {
     this.dataSources = detectClaudeDataSources();
@@ -132,6 +134,7 @@ export class UsageParser {
   parseAll(): void {
     this.errors = [];
     this.allEntries = [];
+    this.seenKeys.clear();
     this.sessions.clear();
 
     // Re-detect sources (paths may have been created since last check)
@@ -416,6 +419,16 @@ export class UsageParser {
   private extractUsageFromEntry(entry: any, projectName: string, source: string): void {
     // Format 1: message.usage (standard Claude Code CLI format)
     if (entry.message?.usage) {
+      // Claude Code writes one line per content block, each repeating the full usage of
+      // the API response. Count each response once, keyed by message id + request id.
+      const messageId = entry.message.id;
+      if (messageId) {
+        const key = `msg|${messageId}|${entry.requestId || ''}`;
+        if (this.seenKeys.has(key)) return;
+        this.seenKeys.add(key);
+      }
+      // The transcript records the working directory — more reliable than decoding the folder name
+      const cwdName = typeof entry.cwd === 'string' ? entry.cwd.split(/[\\/]/).filter(Boolean).pop() : undefined;
       const usage = entry.message.usage;
       this.allEntries.push({
         timestamp: entry.timestamp || new Date().toISOString(),
@@ -428,9 +441,10 @@ export class UsageParser {
         },
         type: entry.type || 'unknown',
         sessionId: entry.sessionId,
-        projectName,
+        projectName: cwdName || projectName,
         source,
       });
+      return;
     }
 
     // Format 2: Top-level usage (some Desktop/older formats)
@@ -475,9 +489,11 @@ export class UsageParser {
   private deduplicateEntries(): void {
     const seen = new Set<string>();
     this.allEntries = this.allEntries.filter((entry) => {
-      const key = `${entry.timestamp}|${entry.model}|${entry.usage.inputTokens}|${entry.usage.outputTokens}`;
+      const key = this.entryKey(entry);
       if (seen.has(key)) return false;
       seen.add(key);
+      // Remember it so live (incremental) updates don't count it again
+      this.seenKeys.add(key);
       return true;
     });
   }
@@ -583,9 +599,14 @@ export class UsageParser {
         const beforeCount = this.allEntries.length;
         this.extractUsageFromEntry(entry, projectName, 'local');
 
-        // Collect newly added entries
-        for (let i = beforeCount; i < this.allEntries.length; i++) {
-          newEntries.push(this.allEntries[i]);
+        // Collect newly added entries, dropping any already counted by the full parse
+        const added = this.allEntries.splice(beforeCount);
+        for (const e of added) {
+          const key = this.entryKey(e);
+          if (!entry.message?.id && this.seenKeys.has(key)) continue;
+          this.seenKeys.add(key);
+          this.allEntries.push(e);
+          newEntries.push(e);
         }
       } catch {
         // skip
@@ -595,14 +616,29 @@ export class UsageParser {
     return newEntries;
   }
 
+  private entryKey(e: UsageEntry): string {
+    return `${e.timestamp}|${e.model}|${e.usage.inputTokens}|${e.usage.outputTokens}`;
+  }
+
+  /** Case- and separator-insensitive "is filePath inside dir" (Windows paths vary in both) */
+  private isInside(filePath: string, dir: string): boolean {
+    const norm = (p: string) => {
+      const n = path.normalize(p).replace(/\\/g, '/');
+      return process.platform === 'win32' ? n.toLowerCase() : n;
+    };
+    const f = norm(filePath);
+    const d = norm(dir).replace(/\/$/, '') + '/';
+    return f.startsWith(d);
+  }
+
   private getProjectNameFromPath(filePath: string): string {
     // Check against all Claude Code directories
     for (const source of this.dataSources) {
       if (source.kind === 'claude-code') {
         const projectsDir = path.join(source.path, 'projects');
-        if (filePath.startsWith(projectsDir)) {
+        if (this.isInside(filePath, projectsDir)) {
           const relative = path.relative(projectsDir, filePath);
-          const parts = relative.split(path.sep);
+          const parts = relative.split(/[\\/]/);
           return parts.length > 0 ? decodeProjectPath(parts[0]) : 'unknown';
         }
       }

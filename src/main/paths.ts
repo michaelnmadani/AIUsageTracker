@@ -40,45 +40,77 @@ function appDataDir(): string {
   }
 }
 
+/**
+ * On Windows, the Microsoft Store / MSIX install of Claude Desktop has its %APPDATA% writes
+ * redirected into its package folder:
+ *   %LOCALAPPDATA%\Packages\Claude_<publisherId>\LocalCache\Roaming\Claude
+ * Processes outside the package (like this app) don't see that redirection, so look there explicitly.
+ */
+function windowsPackagedClaudeDirs(): string[] {
+  if (PLATFORM !== 'win32') return [];
+  const localAppData = process.env.LOCALAPPDATA || path.join(HOME, 'AppData', 'Local');
+  const packagesDir = path.join(localAppData, 'Packages');
+  const results: string[] = [];
+  try {
+    for (const entry of fs.readdirSync(packagesDir, { withFileTypes: true })) {
+      if (!entry.isDirectory() || !/claude/i.test(entry.name)) continue;
+      const dir = path.join(packagesDir, entry.name, 'LocalCache', 'Roaming', 'Claude');
+      if (fs.existsSync(dir)) results.push(dir);
+    }
+  } catch {
+    // No Packages dir or not readable
+  }
+  return results;
+}
+
+/** The base Claude Desktop dir plus its known session subdirectories */
+function desktopSources(claudeDesktopDir: string, suffix: string): ClaudeDataSource[] {
+  // Claude Code sessions inside Claude Desktop
+  //   <base>/claude-code-sessions/<accountId>/<orgId>/
+  const codeSessionsDir = path.join(claudeDesktopDir, 'claude-code-sessions');
+  const agentDir = path.join(claudeDesktopDir, 'local-agent-mode-sessions');
+  return [
+    {
+      label: `Claude Desktop${suffix}`,
+      path: claudeDesktopDir,
+      kind: 'claude-desktop',
+      exists: fs.existsSync(claudeDesktopDir),
+    },
+    {
+      label: `Claude Desktop Code Sessions${suffix}`,
+      path: codeSessionsDir,
+      kind: 'claude-desktop-code-sessions',
+      exists: fs.existsSync(codeSessionsDir),
+    },
+    {
+      label: `Claude Desktop Agent Mode${suffix}`,
+      path: agentDir,
+      kind: 'claude-desktop-agent',
+      exists: fs.existsSync(agentDir),
+    },
+  ];
+}
+
 export function detectClaudeDataSources(): ClaudeDataSource[] {
   const sources: ClaudeDataSource[] = [];
 
-  // 1. Claude Code CLI + IDE extensions: ~/.claude/
+  // 1. Claude Code CLI + IDE extensions + Claude Desktop's Code tab: ~/.claude/
+  //    (on Windows: C:\Users\<you>\.claude)
   const claudeCodeDir = path.join(HOME, '.claude');
   sources.push({
-    label: 'Claude Code CLI (~/.claude)',
+    label: 'Claude Code (~/.claude)',
     path: claudeCodeDir,
     kind: 'claude-code',
     exists: fs.existsSync(claudeCodeDir),
   });
 
-  // 2. Claude Desktop app base directory
-  const claudeDesktopDir = path.join(appDataDir(), 'Claude');
-  sources.push({
-    label: 'Claude Desktop',
-    path: claudeDesktopDir,
-    kind: 'claude-desktop',
-    exists: fs.existsSync(claudeDesktopDir),
-  });
+  // 2–4. Claude Desktop app data (standard install location)
+  sources.push(...desktopSources(path.join(appDataDir(), 'Claude'), ''));
 
-  // 3. Claude Code sessions inside Claude Desktop (the main one users expect!)
-  //    Path: ~/Library/Application Support/Claude/claude-code-sessions/<accountId>/<orgId>/
-  const codeSessionsDir = path.join(claudeDesktopDir, 'claude-code-sessions');
-  sources.push({
-    label: 'Claude Desktop Code Sessions',
-    path: codeSessionsDir,
-    kind: 'claude-desktop-code-sessions',
-    exists: fs.existsSync(codeSessionsDir),
-  });
-
-  // 4. Legacy agent mode sessions
-  const agentDir = path.join(claudeDesktopDir, 'local-agent-mode-sessions');
-  sources.push({
-    label: 'Claude Desktop Agent Mode (legacy)',
-    path: agentDir,
-    kind: 'claude-desktop-agent',
-    exists: fs.existsSync(agentDir),
-  });
+  // Windows Microsoft Store / MSIX install
+  for (const dir of windowsPackagedClaudeDirs()) {
+    sources.push(...desktopSources(dir, ' (Windows Store install)'));
+  }
 
   // 5. Claude Code standalone Desktop app (separate Electron app)
   const claudeCodeAppDir = path.join(appDataDir(), 'Claude Code');

@@ -25,4 +25,13 @@ dmg:
       y: 220
       type: link
       path: /Applications
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  artifactName: "${productName}-Setup-${version}.${ext}"
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
 asar: true
