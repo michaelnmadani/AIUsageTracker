@@ -18,6 +18,11 @@ export const PixiScene: React.FC<PixiSceneProps> = ({ activities, isActive, cele
   const controllerRef = useRef<SceneController | null>(null);
   const appRef = useRef<Application | null>(null);
   const prevCelebratingRef = useRef(false);
+  // Latest props, so the async init can apply anything that arrived before the controller existed
+  const activitiesRef = useRef(activities);
+  const isActiveRef = useRef(isActive);
+  activitiesRef.current = activities;
+  isActiveRef.current = isActive;
 
   // Initialize PixiJS application
   useEffect(() => {
@@ -56,6 +61,9 @@ export const PixiScene: React.FC<PixiSceneProps> = ({ activities, isActive, cele
       }
 
       controllerRef.current = controller;
+      // Props set during init were dropped (controller was null) — apply them now
+      controller.setActivities(activitiesRef.current);
+      controller.setActiveState(isActiveRef.current);
     };
 
     setup();
